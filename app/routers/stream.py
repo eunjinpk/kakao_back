@@ -10,6 +10,7 @@ from fastapi import APIRouter, Request
 from sse_starlette.sse import EventSourceResponse
 
 from app import hub, store
+from app.models import now
 
 router = APIRouter()
 
@@ -53,7 +54,12 @@ async def stream_notices(request: Request):
                         "data": json.dumps(msg["data"], ensure_ascii=False),
                     }
                 except asyncio.TimeoutError:
-                    yield {"event": "heartbeat", "data": "{}"}
+                    # server_time 을 같이 보낸다. 늦게 접속한 기기도 공지의 created_at 과
+                    # 견줘서 화재 화면 단계(AU-01, 0~10초 점멸)를 맞출 수 있다.
+                    yield {
+                        "event": "heartbeat",
+                        "data": json.dumps({"server_time": now().isoformat() + "Z"}),
+                    }
         finally:
             hub.unsubscribe(queue)
 

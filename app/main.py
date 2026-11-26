@@ -61,6 +61,8 @@ def intents():
         "priority": store.PRIORITY,
         "widgets": list(store.WIDGETS),
         "haptic_intents": list(store.HAPTIC_INTENTS),
+        # 유형을 고르면 자동으로 지정되는 픽토그램 (OP-09)
+        "default_pictograms": store.DEFAULT_PICTOGRAMS,
     }
 
 

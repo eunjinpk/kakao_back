@@ -26,13 +26,16 @@ class NoticeIn(BaseModel):
     intent_type: str = Field(..., examples=["DELAY"])
     template_code: str | None = Field(None, examples=["SHOW_DELAY"])
 
-    # 직접 작성할 때만 채운다. 템플릿을 쓰면 템플릿 문구가 들어간다.
-    text_ko: str | None = None
+    # 템플릿을 써도 여기 보낸 칸은 템플릿 문구 대신 쓰인다 (OP-03 에서 고친 문구).
+    # 안 보낸 칸만 템플릿 문구가 들어간다.
+    text_ko: str | None = Field(None, description="안내 원문")
+    text_easy: str | None = Field(None, description="쉬운 글. 관객 화면 큰 글씨")
     text_en: str | None = None
     text_zh: str | None = None
     text_ja: str | None = None
 
-    minutes: int | None = Field(None, examples=[10])
+    minutes: int | None = Field(None, examples=[10],
+                                description="본문에 {minutes}/{end_time} 이 있으면 필수")
     pictogram: str | None = None
     widget: str | None = Field(None, description="none | timer | map")
     direction: str | None = Field(None, description="LEFT | RIGHT | FRONT | REAR (선택)")
@@ -49,6 +52,7 @@ class NoticePatch(BaseModel):
     intent_type: str | None = None
     template_code: str | None = None
     text_ko: str | None = None
+    text_easy: str | None = None
     text_en: str | None = None
     text_zh: str | None = None
     text_ja: str | None = None

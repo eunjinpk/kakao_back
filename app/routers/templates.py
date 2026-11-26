@@ -14,16 +14,19 @@ router = APIRouter()
 
 
 class TemplateIn(BaseModel):
-    code: str = Field(..., examples=["ETIQUETTE_BAG"])
     intent_type: str = Field(..., examples=["ETIQUETTE"])
-    title: str = Field(..., examples=["가방 안내"])
-    text_ko: str = ""
+    # 화면(OP-09-A)에는 code 칸이 없다. 비우면 서버가 'ETIQUETTE_1' 처럼 붙인다.
+    code: str | None = Field(None, examples=["ETIQUETTE_BAG"])
+    title: str | None = Field(None, examples=["가방 안내"], description="관리용 이름 (선택)")
+
+    text_easy: str = Field("", description="쉬운 글. 관객 화면 큰 글씨")
+    text_ko: str = Field("", description="안내 원문. 비우면 쉬운 글로 채움")
     text_en: str = ""
     text_zh: str = ""
     text_ja: str = ""
-    pictogram: str | None = None
-    widget: str = "none"
-    needs_duration: bool = False
+
+    pictogram: str | None = Field(None, description="비우면 유형의 기본 픽토그램")
+    widget: str = Field("none", description="none | timer | map")
     default_minutes: int | None = None
     trigger_haptic: bool = False
     sort_order: int = 100
@@ -33,12 +36,12 @@ class TemplatePatch(BaseModel):
     intent_type: str | None = None
     title: str | None = None
     text_ko: str | None = None
+    text_easy: str | None = None
     text_en: str | None = None
     text_zh: str | None = None
     text_ja: str | None = None
     pictogram: str | None = None
     widget: str | None = None
-    needs_duration: bool | None = None
     default_minutes: int | None = None
     trigger_haptic: bool | None = None
     sort_order: int | None = None

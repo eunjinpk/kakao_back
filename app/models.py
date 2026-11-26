@@ -7,7 +7,7 @@
   notices          실제로 송출된 공지
   notice_events    공지의 변화 기록 — SSE 재전송에 쓴다
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Text,
@@ -15,10 +15,17 @@ from sqlalchemy import (
 
 from app.db import Base
 
+KST = timezone(timedelta(hours=9))
+
 
 def now() -> datetime:
     """DB 에는 UTC 를 tz 없이 넣는다. 비교가 단순해진다."""
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def to_kst_hhmm(dt: datetime) -> str:
+    """UTC(tz 없음) → 한국 시간 'HH:MM'. {end_time} 자리표시자에 쓴다."""
+    return dt.replace(tzinfo=timezone.utc).astimezone(KST).strftime("%H:%M")
 
 
 # ── 상황 ────────────────────────────────────────────────────────────────
@@ -32,7 +39,8 @@ TEMPLATE_INTENTS = (
     "FIRE", "POWER_OUT", "PAUSE", "DELAY", "INTERMISSION", "ETIQUETTE", "INFO",
 )
 
-# 숫자가 작을수록 급하다. 템플릿 sort_order 의 기준값이기도 하다.
+# 급한 순서. 숫자가 작을수록 급하고, 템플릿 sort_order 의 기준값이다.
+# INFO 는 AI 가 분류하지 않으므로 들어가지 않는다 (app/ai/intents.py 와 키가 같아야 한다).
 PRIORITY = {
     "FIRE": 10,
     "POWER_OUT": 20,
@@ -40,7 +48,6 @@ PRIORITY = {
     "DELAY": 40,
     "INTERMISSION": 50,
     "ETIQUETTE": 60,
-    "INFO": 70,
 }
 
 # 진동+점멸이 기본으로 켜지는 상황. 그 외는 오퍼레이터가 직접 고른다 (11/15 회의).
@@ -48,6 +55,18 @@ HAPTIC_INTENTS = ("FIRE",)
 
 # 관객 화면에 같이 뜨는 것. timer=카운트다운, map=대피 약도
 WIDGETS = ("none", "timer", "map")
+
+# 유형을 고르면 자동으로 지정되는 픽토그램 (OP-09).
+# 디자인팀 SVG 파일명이 확정되면 여기와 pictograms 시드를 같이 고친다.
+DEFAULT_PICTOGRAMS = {
+    "FIRE": "fire_exit",
+    "POWER_OUT": "wait",
+    "PAUSE": "pause",
+    "DELAY": "clock",
+    "INTERMISSION": "clock",
+    "ETIQUETTE": "info",
+    "INFO": "info",
+}
 
 NOTICE_STATUS = ("ACTIVE", "ENDED")
 EVENT_KINDS = ("CREATED", "UPDATED", "ENDED")
@@ -65,15 +84,19 @@ class Pictogram(Base):
 
 
 class NoticeTemplate(Base):
-    """미리 만들어 둔 공지 문구. 화면에서 추가·수정·삭제할 수 있다 (OP-09)."""
+    """미리 만들어 둔 공지 틀. 화면에서 추가·수정·삭제할 수 있다 (OP-09)."""
     __tablename__ = "notice_templates"
 
     id = Column(Integer, primary_key=True)
     code = Column(String(50), unique=True, nullable=False, index=True)
     intent_type = Column(String(20), nullable=False, index=True)
-    title = Column(String(100), nullable=False)
+    title = Column(String(100))          # 관리용 이름 (선택)
 
-    text_ko = Column(Text, nullable=False)
+    # text_ko   = 안내 원문 (AI 추천 카드 OP-02, 관객 화면 '안내 원문' AU-04)
+    # text_easy = 한국어 쉬운 글 (관객 화면 큰 글씨, 송출 미리보기, 템플릿 목록)
+    # 나머지 3개 = '쉬운 글' 의 번역
+    text_ko = Column(Text, nullable=False, default="")
+    text_easy = Column(Text, nullable=False, default="")
     text_en = Column(Text, nullable=False, default="")
     text_zh = Column(Text, nullable=False, default="")
     text_ja = Column(Text, nullable=False, default="")
@@ -81,10 +104,8 @@ class NoticeTemplate(Base):
     pictogram = Column(String(50))
     widget = Column(String(10), nullable=False, default="none")
 
-    # 분 수를 '입력칸에서 받을지'. 카운트다운을 띄울지(widget=timer)와는 별개다.
-    #   지연·중단  needs_duration=True,  widget=none   → 본문에만 "20분"
-    #   인터미션    needs_duration=True,  widget=timer  → 본문 + 카운트다운
-    needs_duration = Column(Boolean, nullable=False, default=False)
+    # 분 수를 입력받을지는 따로 두지 않는다 (11/25 확정).
+    # 본문에 {minutes} 나 {end_time} 이 있으면 그게 곧 '분 수가 필요하다' 는 뜻이다.
     default_minutes = Column(Integer)
 
     trigger_haptic = Column(Boolean, nullable=False, default=False)
@@ -111,9 +132,10 @@ class Notice(Base):
 
     intent_type = Column(String(20), nullable=False)
 
-    # 송출 시점의 문구를 그대로 박아 둔다.
+    # 송출 시점의 문구를 그대로 박아 둔다. {minutes} · {end_time} 은 이미 값으로 바뀐 상태.
     # 템플릿을 나중에 고쳐도 지난 공지의 기록은 바뀌지 않아야 한다.
-    text_ko = Column(Text, nullable=False)
+    text_ko = Column(Text, nullable=False, default="")
+    text_easy = Column(Text, nullable=False, default="")
     text_en = Column(Text, nullable=False, default="")
     text_zh = Column(Text, nullable=False, default="")
     text_ja = Column(Text, nullable=False, default="")
@@ -122,7 +144,7 @@ class Notice(Base):
     widget = Column(String(10), nullable=False, default="none")
 
     minutes = Column(Integer)
-    expires_at = Column(DateTime)   # 타이머 끝나는 '절대 시각'
+    expires_at = Column(DateTime)   # 카운트다운 끝나는 '절대 시각' (widget=timer 만)
 
     # 대피 방향. 약도(widget=map)로 가기로 해서 필수가 아니다 (11/17).
     direction = Column(String(10))  # LEFT | RIGHT | FRONT | REAR

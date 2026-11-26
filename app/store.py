@@ -25,16 +25,22 @@ from sqlalchemy.orm import Session
 from app import hub
 from app.db import SessionLocal
 from app.models import (
-    EVENT_KINDS, HAPTIC_INTENTS, LLM_INTENTS, NOTICE_STATUS, PRIORITY,
-    TEMPLATE_INTENTS, WIDGETS, Notice, NoticeEvent, NoticeTemplate, Pictogram,
-    now,
+    DEFAULT_PICTOGRAMS, EVENT_KINDS, HAPTIC_INTENTS, LLM_INTENTS,
+    NOTICE_STATUS, PRIORITY, TEMPLATE_INTENTS, WIDGETS,
+    Notice, NoticeEvent, NoticeTemplate, Pictogram, now, to_kst_hhmm,
 )
 
 __all__ = [
     "LLM_INTENTS", "TEMPLATE_INTENTS", "PRIORITY", "HAPTIC_INTENTS", "WIDGETS",
+    "DEFAULT_PICTOGRAMS",
     "load_templates", "list_templates", "templates_for_intent",
     "events_after", "to_sse_payload",
 ]
+
+# 공지·템플릿이 들고 다니는 문구 다섯 개.
+#   text_ko   안내 원문        text_easy 한국어 쉬운 글
+#   text_en / text_zh / text_ja  쉬운 글의 번역
+TEXT_FIELDS = ("text_ko", "text_easy", "text_en", "text_zh", "text_ja")
 
 SEED_FILE = Path(__file__).resolve().parents[1] / "data" / "templates.json"
 
@@ -69,12 +75,12 @@ def _tpl_dict(t: NoticeTemplate) -> dict:
         "intent_type": t.intent_type,
         "title": t.title,
         "text_ko": t.text_ko,
+        "text_easy": t.text_easy,
         "text_en": t.text_en,
         "text_zh": t.text_zh,
         "text_ja": t.text_ja,
         "pictogram": t.pictogram,
         "widget": t.widget,
-        "needs_duration": t.needs_duration,
         "default_minutes": t.default_minutes,
         "trigger_haptic": t.trigger_haptic,
         "is_default": t.is_default,
@@ -90,6 +96,7 @@ def _notice_dict(n: Notice) -> dict:
         "intent_type": n.intent_type,
         "title": None,
         "text_ko": n.text_ko,
+        "text_easy": n.text_easy,
         "text_en": n.text_en,
         "text_zh": n.text_zh,
         "text_ja": n.text_ja,
@@ -107,11 +114,28 @@ def _notice_dict(n: Notice) -> dict:
     }
 
 
-def _fill_minutes(text: str, minutes) -> str:
-    """'{minutes}분 지연' → '10분 지연'. 언어마다 숫자 위치가 달라서 자리표시자를 쓴다."""
-    if minutes is None or not text:
-        return text or ""
-    return text.replace("{minutes}", str(minutes))
+def needs_minutes(*texts) -> bool:
+    """
+    분 수를 입력받아야 하는 템플릿인가.
+
+    따로 플래그를 두지 않는다. 본문에 자리표시자가 있으면 그게 곧 '필요하다' 는 뜻이다.
+    (타이머 위젯과는 별개다 — 지연·중단은 카운트다운 없이 본문에만 분 수가 들어간다.)
+    """
+    return any("{minutes}" in (t or "") or "{end_time}" in (t or "") for t in texts)
+
+
+def _fill(text: str, minutes, end_time: str) -> str:
+    """
+    '{minutes}분 지연, {end_time} 시작' → '10분 지연, 20:05 시작'.
+    언어마다 숫자 위치가 달라서 자리표시자를 쓴다.
+    """
+    if not text:
+        return ""
+    if minutes is not None:
+        text = text.replace("{minutes}", str(minutes))
+    if end_time:
+        text = text.replace("{end_time}", end_time)
+    return text
 
 
 # ── 시딩 ────────────────────────────────────────────────────────────────
@@ -131,17 +155,21 @@ def _seed(db: Session) -> None:
 
     raw = json.loads(SEED_FILE.read_text(encoding="utf-8"))
     for item in raw.get("templates", []):
+        intent = item["intent_type"]
+        text_ko = item.get("text_ko", "")
         db.add(NoticeTemplate(
             code=item["code"],
-            intent_type=item["intent_type"],
-            title=item["title"],
-            text_ko=item.get("text_ko", ""),
+            intent_type=intent,
+            title=item.get("title"),
+            text_ko=text_ko,
+            # 쉬운 글이 아직 없으면 원문으로 채운다 (개발자 B 가 문구를 넣기 전까지).
+            # 비워 두면 관객 화면의 큰 글씨가 빈칸이 된다.
+            text_easy=item.get("text_easy") or text_ko,
             text_en=item.get("text_en", ""),
             text_zh=item.get("text_zh", ""),
             text_ja=item.get("text_ja", ""),
-            pictogram=item.get("pictogram"),
+            pictogram=item.get("pictogram") or DEFAULT_PICTOGRAMS.get(intent),
             widget=item.get("widget", "none"),
-            needs_duration=bool(item.get("needs_duration", False)),
             default_minutes=item.get("default_minutes"),
             trigger_haptic=bool(item.get("trigger_haptic", False)),
             is_default=bool(item.get("is_default", False)),
@@ -150,10 +178,36 @@ def _seed(db: Session) -> None:
     db.commit()
 
 
+def _migrate(engine) -> None:
+    """
+    이미 만들어진 DB 에 빠진 칸을 채워 넣는다.
+
+    11/25 확정본에서 text_easy 가 생겼는데, 기존 safeq.db 에는 그 칸이 없다.
+    그대로 두면 서버가 켜지자마자 'no such column' 으로 죽는다.
+    """
+    from sqlalchemy import inspect, text as sql_text
+
+    insp = inspect(engine)
+    for table, column, ddl in (
+        ("notice_templates", "text_easy", "TEXT NOT NULL DEFAULT ''"),
+        ("notices", "text_easy", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if table not in insp.get_table_names():
+            continue
+        if column in {c["name"] for c in insp.get_columns(table)}:
+            continue
+        with engine.begin() as conn:
+            conn.execute(sql_text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+            # 쉬운 글이 비면 원문으로 채운다
+            conn.execute(sql_text(f"UPDATE {table} SET {column} = text_ko WHERE {column} = ''"))
+        print(f"  [DB] {table}.{column} 추가됨")
+
+
 def load_templates() -> None:
     """main.py 시작할 때. 테이블을 만들고, 비어 있으면 초기 데이터를 넣는다."""
     from app.db import Base, engine
     Base.metadata.create_all(bind=engine)
+    _migrate(engine)
     with SessionLocal() as db:
         _seed(db)
 
@@ -193,25 +247,43 @@ def get_template(db: Session, code: str) -> NoticeTemplate | None:
     return db.query(NoticeTemplate).filter(NoticeTemplate.code == code).first()
 
 
+def _generate_code(db: Session, intent: str) -> str:
+    """화면(OP-09)에는 code 입력칸이 없다. 서버가 'ETIQUETTE_1' 처럼 붙여 준다."""
+    n = 1
+    while get_template(db, f"{intent}_{n}"):
+        n += 1
+    return f"{intent}_{n}"
+
+
 def create_template(db: Session, data: dict) -> dict:
-    if data["intent_type"] not in TEMPLATE_INTENTS:
+    intent = data.get("intent_type")
+    if intent not in TEMPLATE_INTENTS:
         raise StoreError("bad_intent", f"상황은 {TEMPLATE_INTENTS} 중 하나여야 합니다")
     if data.get("widget", "none") not in WIDGETS:
         raise StoreError("bad_widget", f"위젯은 {WIDGETS} 중 하나여야 합니다")
-    if get_template(db, data["code"]):
-        raise StoreError("duplicate_code", f"이미 있는 코드입니다: {data['code']}")
+
+    code = (data.get("code") or "").strip() or _generate_code(db, intent)
+    if get_template(db, code):
+        raise StoreError("duplicate_code", f"이미 있는 코드입니다: {code}")
+
+    # 화면에는 쉬운 글만 입력하는 칸이 있다 (OP-09-A).
+    # 원문을 안 보내면 쉬운 글을 원문으로도 쓴다. 반대도 마찬가지.
+    text_easy = data.get("text_easy") or ""
+    text_ko = data.get("text_ko") or text_easy
+    if not text_easy:
+        text_easy = text_ko
 
     t = NoticeTemplate(
-        code=data["code"],
-        intent_type=data["intent_type"],
-        title=data["title"],
-        text_ko=data.get("text_ko", ""),
+        code=code,
+        intent_type=intent,
+        title=data.get("title"),
+        text_ko=text_ko,
+        text_easy=text_easy,
         text_en=data.get("text_en", ""),
         text_zh=data.get("text_zh", ""),
         text_ja=data.get("text_ja", ""),
-        pictogram=data.get("pictogram"),
+        pictogram=data.get("pictogram") or DEFAULT_PICTOGRAMS.get(intent),
         widget=data.get("widget", "none"),
-        needs_duration=bool(data.get("needs_duration", False)),
         default_minutes=data.get("default_minutes"),
         trigger_haptic=bool(data.get("trigger_haptic", False)),
         # 화면에서 만든 템플릿은 기본 템플릿이 될 수 없다. 지울 수 있어야 하므로.
@@ -225,8 +297,8 @@ def create_template(db: Session, data: dict) -> dict:
 
 
 _EDITABLE = (
-    "intent_type", "title", "text_ko", "text_en", "text_zh", "text_ja",
-    "pictogram", "widget", "needs_duration", "default_minutes",
+    "intent_type", "title", "text_ko", "text_easy", "text_en", "text_zh",
+    "text_ja", "pictogram", "widget", "default_minutes",
     "trigger_haptic", "sort_order", "is_active",
 )
 
@@ -340,37 +412,52 @@ def create_notice(db: Session, data: dict) -> dict:
     if code and not tpl:
         raise StoreError("not_found", f"없는 템플릿입니다: {code}")
 
-    minutes = data.get("minutes")
-    if tpl and tpl.needs_duration and minutes is None:
-        minutes = tpl.default_minutes
-    if minutes is not None:
-        minutes = int(minutes)
-        if minutes <= 0:
-            raise StoreError("bad_minutes", "분 수는 1 이상이어야 합니다")
-
+    # 템플릿을 골랐어도 오퍼레이터가 문구를 고쳤으면 고친 것이 나간다 (OP-03).
+    # 안 고친 칸만 템플릿 문구를 쓴다.
     if tpl:
-        texts = {lang: _fill_minutes(getattr(tpl, f"text_{lang}"), minutes)
-                 for lang in ("ko", "en", "zh", "ja")}
-        pictogram = data.get("pictogram") or tpl.pictogram
+        raw = {f: (data.get(f) or getattr(tpl, f)) for f in TEXT_FIELDS}
+        pictogram = data.get("pictogram") or tpl.pictogram or DEFAULT_PICTOGRAMS.get(intent)
         widget = data.get("widget") or tpl.widget
         haptic = data.get("trigger_haptic")
         if haptic is None:
             haptic = tpl.trigger_haptic
     else:
-        texts = {lang: (data.get(f"text_{lang}") or "") for lang in ("ko", "en", "zh", "ja")}
-        pictogram = data.get("pictogram")
+        raw = {f: (data.get(f) or "") for f in TEXT_FIELDS}
+        pictogram = data.get("pictogram") or DEFAULT_PICTOGRAMS.get(intent)
         widget = data.get("widget") or "none"
         # 직접 작성한 공지는 오퍼레이터가 일반/비상을 고른다 (11/15 회의).
         haptic = bool(data.get("trigger_haptic", False))
 
-    if not texts["ko"].strip():
-        raise StoreError("empty_text", "한국어 본문이 비어 있습니다")
+    minutes = data.get("minutes")
+    if minutes is None and tpl:
+        minutes = tpl.default_minutes
+    if minutes is not None:
+        minutes = int(minutes)
+        if minutes <= 0:
+            raise StoreError("bad_minutes", "분 수는 1 이상이어야 합니다")
+    elif needs_minutes(*raw.values()):
+        # 치환하지 못하면 관객 화면에 '{minutes}분 지연' 이 그대로 뜬다. 막는다.
+        raise StoreError("minutes_required", "이 공지는 분 수를 입력해야 합니다")
+
+    # {end_time} 은 카운트다운이 없는 공지(지연·중단)에서도 쓴다.
+    # 그래서 widget 과 상관없이 계산하고, expires_at 만 timer 일 때 저장한다.
+    end_at = now() + timedelta(minutes=minutes) if minutes else None
+    texts = {f: _fill(raw[f], minutes, to_kst_hhmm(end_at) if end_at else "")
+             for f in TEXT_FIELDS}
+
+    # 쉬운 글이 비면 원문으로, 원문이 비면 쉬운 글로 채운다.
+    # 관객 화면 큰 글씨와 추천 카드 원문 중 어느 쪽도 빈칸이면 안 된다.
+    if not texts["text_easy"].strip():
+        texts["text_easy"] = texts["text_ko"]
+    if not texts["text_ko"].strip():
+        texts["text_ko"] = texts["text_easy"]
+
+    if not texts["text_ko"].strip():
+        raise StoreError("empty_text", "공지 문구가 비어 있습니다")
     if widget not in WIDGETS:
         raise StoreError("bad_widget", f"위젯은 {WIDGETS} 중 하나여야 합니다")
 
-    expires_at = None
-    if widget == "timer" and minutes:
-        expires_at = now() + timedelta(minutes=minutes)
+    expires_at = end_at if widget == "timer" else None
 
     # 송출 중인 공지가 있으면 먼저 내린다. 한 번에 한 건만 보인다 (OP-03-9).
     active = get_active_notice(db)
@@ -382,8 +469,7 @@ def create_notice(db: Session, data: dict) -> dict:
         template_id=tpl.id if tpl else None,
         template_code=tpl.code if tpl else None,
         intent_type=intent,
-        text_ko=texts["ko"], text_en=texts["en"],
-        text_zh=texts["zh"], text_ja=texts["ja"],
+        **texts,
         pictogram=pictogram,
         widget=widget,
         minutes=minutes,
@@ -419,39 +505,50 @@ def correct_notice(db: Session, notice_id: int, data: dict) -> dict:
             raise StoreError("bad_intent", f"상황은 {TEMPLATE_INTENTS} 중 하나여야 합니다")
         n.intent_type = data["intent_type"]
 
-    # 템플릿을 갈아끼우면 문구·아이콘·위젯을 그 템플릿 것으로 다시 채운다.
-    if "template_code" in data:
-        code = data["template_code"]
-        if code:
-            tpl = get_template(db, code)
-            if not tpl:
-                raise StoreError("not_found", f"없는 템플릿입니다: {code}")
-            minutes = data.get("minutes", n.minutes)
-            if tpl.needs_duration and minutes is None:
-                minutes = tpl.default_minutes
-            n.template_id = tpl.id
-            n.template_code = tpl.code
-            n.intent_type = data.get("intent_type", tpl.intent_type)
-            n.minutes = minutes
-            for lang in ("ko", "en", "zh", "ja"):
-                setattr(n, f"text_{lang}",
-                        _fill_minutes(getattr(tpl, f"text_{lang}"), minutes))
-            n.pictogram = tpl.pictogram
-            n.widget = tpl.widget
-            n.trigger_haptic = tpl.trigger_haptic
-        else:
-            n.template_id = None
-            n.template_code = None
+    # 어느 문구를 바탕으로 다시 만들지 고른다.
+    #   템플릿을 갈아끼웠으면      → 새 템플릿
+    #   분 수만 고쳤으면           → 원래 템플릿 (지금 공지에는 '20분' 이 이미 박혀 있어서
+    #                               '10분' 으로 못 바꾼다. 자리표시자가 남은 원본이 필요하다)
+    #   그 외                      → 지금 공지 그대로
+    tpl = None
+    if data.get("template_code"):
+        tpl = get_template(db, data["template_code"])
+        if not tpl:
+            raise StoreError("not_found", f"없는 템플릿입니다: {data['template_code']}")
+    elif "minutes" in data and n.template_code:
+        tpl = get_template(db, n.template_code)
 
-    for lang in ("ko", "en", "zh", "ja"):
-        key = f"text_{lang}"
-        if key in data:
-            setattr(n, key, data[key] or "")
+    raw = {f: getattr(tpl if tpl else n, f) for f in TEXT_FIELDS}
+    for f in TEXT_FIELDS:            # 오퍼레이터가 직접 고친 칸이 우선
+        if data.get(f):
+            raw[f] = data[f]
+
+    if "template_code" in data:
+        if tpl:
+            n.template_id, n.template_code = tpl.id, tpl.code
+            if "intent_type" not in data:
+                n.intent_type = tpl.intent_type
+            n.widget = data.get("widget") or tpl.widget
+            n.pictogram = data.get("pictogram") or tpl.pictogram
+            if "trigger_haptic" not in data:
+                n.trigger_haptic = tpl.trigger_haptic
+        else:
+            n.template_id = n.template_code = None
+
+    minutes = data["minutes"] if "minutes" in data else n.minutes
+    if minutes is None and tpl:
+        minutes = tpl.default_minutes
+    if minutes is not None:
+        minutes = int(minutes)
+        if minutes <= 0:
+            raise StoreError("bad_minutes", "분 수는 1 이상이어야 합니다")
+    elif needs_minutes(*raw.values()):
+        raise StoreError("minutes_required", "이 공지는 분 수를 입력해야 합니다")
+    n.minutes = minutes
+
     for key in ("pictogram", "direction", "operator_name"):
         if key in data:
             setattr(n, key, data[key])
-    if "minutes" in data:
-        n.minutes = int(data["minutes"]) if data["minutes"] is not None else None
     if "widget" in data:
         if data["widget"] not in WIDGETS:
             raise StoreError("bad_widget", f"위젯은 {WIDGETS} 중 하나여야 합니다")
@@ -459,11 +556,20 @@ def correct_notice(db: Session, notice_id: int, data: dict) -> dict:
     if "trigger_haptic" in data:
         n.trigger_haptic = bool(data["trigger_haptic"])
 
+    # 정정하면 끝나는 시각도 지금부터 다시 센다 ("10분으로 정정되었습니다")
+    end_at = now() + timedelta(minutes=minutes) if minutes else None
+    end_time = to_kst_hhmm(end_at) if end_at else ""
+    for f in TEXT_FIELDS:
+        setattr(n, f, _fill(raw[f], minutes, end_time))
+    if not (n.text_easy or "").strip():
+        n.text_easy = n.text_ko
     if not (n.text_ko or "").strip():
-        raise StoreError("empty_text", "한국어 본문이 비어 있습니다")
+        n.text_ko = n.text_easy
 
-    n.expires_at = (now() + timedelta(minutes=n.minutes)
-                    if n.widget == "timer" and n.minutes else None)
+    if not (n.text_ko or "").strip():
+        raise StoreError("empty_text", "공지 문구가 비어 있습니다")
+
+    n.expires_at = end_at if n.widget == "timer" else None
     n.revision += 1
     db.commit()
     db.refresh(n)
@@ -485,9 +591,11 @@ def end_notice(db: Session, notice_id: int) -> dict:
 
 
 def list_past_notices(db: Session, limit: int = 20, offset: int = 0) -> list[dict]:
+    """지난 공지 (AU-06). 끝난 것만, 최근에 끝난 순."""
     rows = (
         db.query(Notice)
-        .order_by(Notice.id.desc())
+        .filter(Notice.status == "ENDED")
+        .order_by(Notice.ended_at.desc(), Notice.id.desc())
         .limit(min(int(limit), 100))
         .offset(int(offset))
         .all()
