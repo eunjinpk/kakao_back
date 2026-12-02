@@ -30,6 +30,8 @@ def make_stt_session(on_transcript: OnTranscript, provider: str | None = None) -
         from app.ai.stt.clova import ClovaStreamSession
 
         return ClovaStreamSession(on_transcript)
-    from app.ai.stt.mock import MockSTTSession
+    if provider == "mock":
+        from app.ai.stt.mock import MockSTTSession
 
-    return MockSTTSession(on_transcript)
+        return MockSTTSession(on_transcript)
+    raise RuntimeError(f"알 수 없는 STT_PROVIDER={provider} (clova | mock)")

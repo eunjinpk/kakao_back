@@ -71,6 +71,11 @@ class Classifier(Protocol):
 
 # ── GPT-4o-mini ──────────────────────────────────────────────────────
 class OpenAIClassifier:
+    provider = "openai"
+    # 직전 classify() 가 호출 실패(네트워크·시간 초과·한도)였는지.
+    # 결과는 여전히 NONE 이지만, 파이프라인이 이 값을 보고 AI_FAILED 를 알린다.
+    failed = False
+
     def __init__(self, api_key: str | None = None, model: str | None = None,
                  timeout: float | None = None, client=None):
         if client is None:
@@ -83,6 +88,7 @@ class OpenAIClassifier:
         self.system_prompt = build_system_prompt()
 
     async def classify(self, text: str) -> str:
+        self.failed = False
         if not text.strip():
             return "NONE"
         try:
@@ -100,6 +106,7 @@ class OpenAIClassifier:
             raw = resp.choices[0].message.content
         except Exception as e:  # 네트워크, 타임아웃, 요금 한도 등 → 추천 안 함
             log.warning("LLM 호출 실패 → NONE 처리: %s", e)
+            self.failed = True
             return "NONE"
         return parse_intent(raw)
 
@@ -118,6 +125,9 @@ _KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
 class KeywordClassifier:
     """LLM 키 없이 파이프라인을 돌려볼 때만 쓴다. 정확도 평가 대상 아님."""
 
+    provider = "mock"
+    failed = False
+
     async def classify(self, text: str) -> str:
         for intent in PRIORITY:  # 우선순위 순서로 검사
             words = dict(_KEYWORDS)[intent]
@@ -126,8 +136,26 @@ class KeywordClassifier:
         return "NONE"
 
 
+class DisabledClassifier:
+    """LLM 을 쓸 수 없을 때. 항상 NONE → 추천을 보내지 않는다 (가짜 추천보다 안전)."""
+
+    provider = "disabled"
+    failed = False
+
+    async def classify(self, text: str) -> str:
+        return "NONE"
+
+
 def make_classifier(provider: str | None = None) -> Classifier:
+    """
+    LLM_PROVIDER 로 고른다. 자동 전환은 하지 않는다.
+    openai 인데 키가 없으면 에러 → 파이프라인이 error 이벤트로 알리고 추천을 끈다.
+    """
     provider = (provider or config.LLM_PROVIDER).lower()
     if provider == "openai":
+        if not config.OPENAI_API_KEY:
+            raise RuntimeError("LLM_PROVIDER=openai 인데 OPENAI_API_KEY 가 비어 있습니다 (.env 확인)")
         return OpenAIClassifier()
-    return KeywordClassifier()
+    if provider == "mock":
+        return KeywordClassifier()
+    raise RuntimeError(f"알 수 없는 LLM_PROVIDER={provider} (openai | mock)")

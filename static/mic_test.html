@@ -67,7 +67,9 @@ function handle(msg) {
       const last = box.lastElementChild;
       if (last && last.classList.contains("partial")) last.remove();  // 중간 결과는 덮어쓰기
       const p = document.createElement("div");
-      p.textContent = msg.text;
+      p.textContent = `#${msg.id} ${msg.text}`;
+      p.id = `t-${msg.id}`;
+      if (msg.unclear) p.style.color = "#b45309";
       if (!msg.is_final) p.classList.add("partial");
       box.appendChild(p); box.scrollTop = box.scrollHeight;
       break;
@@ -75,16 +77,20 @@ function handle(msg) {
     case "suggestion": {
       const d = document.createElement("div");
       d.className = "sug";
-      d.innerHTML = `<b>추천: ${msg.intent_type}</b><br><small>${escapeHtml(msg.stt_text)}</small>`;
-      for (const t of msg.templates) {
-        const row = document.createElement("div");
-        row.className = "tpl";
-        row.textContent = `· [${t.template_code}] ${t.text_ko} / ${t.text_zh}`;
-        d.appendChild(row);
-      }
+      const t = msg.template;
+      d.innerHTML = `<b>추천 ${msg.suggestion_id}: ${msg.intent_type}</b><br><small>근거: ${escapeHtml(msg.stt_text)}</small>`;
+      const row = document.createElement("div");
+      row.className = "tpl";
+      row.textContent = `[${t.code}] ${t.text_ko} → 쉬운 글: ${t.text_easy}`;
+      d.appendChild(row);
+      const line = $(`t-${msg.source_transcript_id}`);  // 근거 자막 줄 강조
+      if (line) line.style.background = "#fef3c7";
       $("events").appendChild(d); $("events").scrollTop = $("events").scrollHeight;
       break;
     }
+    case "audience_count":
+      setStatus(`연결됨 · 수신 기기 ${msg.count}대`);
+      break;
     case "error": {
       const d = document.createElement("div");
       d.className = "err"; d.textContent = `error ${msg.code}: ${msg.message}`;
