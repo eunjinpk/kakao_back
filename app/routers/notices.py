@@ -86,6 +86,9 @@ async def post_notice(body: NoticeIn, db: Session = Depends(get_db)):
                 "code": "active_exists",
                 "message": "이미 송출 중인 공지가 있습니다. 바꾸시겠습니까?",
                 "active_notice_id": active.id,
+                # 확인 팝업에 "지금 나가고 있는 공지" 를 보여준다 (11/25 디자인)
+                "active_intent_type": active.intent_type,
+                "active_text_easy": active.text_easy,
                 "active_text_ko": active.text_ko,
             })
 
