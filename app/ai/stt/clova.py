@@ -55,9 +55,15 @@ def parse_response(contents: str) -> tuple[str, bool] | None:
         if data.get("recognize", {}).get("status") not in (None, "Success", "success"):
             log.warning("CLOVA 상태 응답: %s", data.get("recognize"))
         return None
-    text = (data.get("transcription") or {}).get("text", "").strip()
+    tr = data.get("transcription") or {}
+    text = tr.get("text", "").strip()
     if not text:
         return None
+    # 인식 신뢰도가 낮으면 문장 끝에 [음성 불분명] 을 붙인다 (OP-07).
+    # confidence 필드가 응답에 없으면 아무것도 하지 않는다 (실제 응답으로 확인 필요).
+    conf = tr.get("confidence")
+    if isinstance(conf, (int, float)) and conf < config.CLOVA_UNCLEAR_CONFIDENCE:
+        text = f"{text} [음성 불분명]"
     return text, True
 
 

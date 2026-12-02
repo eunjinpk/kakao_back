@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app import hub, store
-from app.routers import notices, operator, stream, templates
+from app.routers import ai, notices, operator, stream, templates
 
 app = FastAPI(
     title="세이프큐 백엔드",
@@ -70,6 +70,7 @@ app.include_router(notices.router, prefix="/api", tags=["notices"])
 app.include_router(templates.router, prefix="/api", tags=["templates"])
 app.include_router(stream.router, prefix="/api", tags=["stream"])
 app.include_router(operator.router, prefix="/api", tags=["operator"])
+app.include_router(ai.router, prefix="/api", tags=["ai"])
 
 # 개발용 마이크 테스트 페이지: http://localhost:8000/static/mic_test.html
 _static = Path(__file__).resolve().parents[1] / "static"

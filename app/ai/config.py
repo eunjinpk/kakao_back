@@ -61,3 +61,15 @@ LLM_TIMEOUT_SEC = float(os.getenv("LLM_TIMEOUT_SEC", "5"))
 BUFFER_WINDOW_SEC = _int("BUFFER_WINDOW_SEC", 10)
 # 같은 intent 추천을 이 시간(초) 동안 다시 보내지 않는다 (팝업 도배 방지)
 SUGGEST_COOLDOWN_SEC = _int("SUGGEST_COOLDOWN_SEC", 30)
+
+# ── 11/25 확정본 (v1.0) ──────────────────────────────────────────────
+# 추천 카드가 화면에 남아 있는 시간(초). 지나면 프론트가 카드를 지운다 (OP-02 "N분 후 사라짐")
+SUGGESTION_TTL_SEC = _int("SUGGESTION_TTL_SEC", 300)
+# AI_FAILED 를 이 시간(초) 안에 다시 보내지 않는다 (네트워크 장애 때 에러 도배 방지)
+AI_FAILED_COOLDOWN_SEC = _int("AI_FAILED_COOLDOWN_SEC", 30)
+# 수신 기기 수(audience_count)를 확인하는 주기(초). 바뀌었을 때만 보낸다
+AUDIENCE_COUNT_INTERVAL_SEC = float(os.getenv("AUDIENCE_COUNT_INTERVAL_SEC", "2"))
+# CLOVA 응답에 confidence 가 있고 이 값보다 낮으면 [음성 불분명] 으로 표시
+CLOVA_UNCLEAR_CONFIDENCE = float(os.getenv("CLOVA_UNCLEAR_CONFIDENCE", "0.5"))
+# 쉬운 글·번역 API 입력 최대 길이
+AI_TEXT_MAX_CHARS = _int("AI_TEXT_MAX_CHARS", 500)
