@@ -86,8 +86,7 @@ class OpenAITextGen:
         try:
             resp = await self.client.chat.completions.create(
                 model=self.model,
-                temperature=0,
-                max_tokens=300,
+                **config.llm_params(300, self.model),
                 response_format={"type": "json_object"},
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
                 timeout=self.timeout,

@@ -56,6 +56,23 @@ LLM_PROVIDER = os.getenv("LLM_PROVIDER", "mock").strip().lower()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "") or os.getenv("LLM_API_KEY", "")
 LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
 LLM_TIMEOUT_SEC = float(os.getenv("LLM_TIMEOUT_SEC", "5"))
+# GPT-5 계열(추론 모델)만: none | minimal | low | medium. 비우면 모델 기본값
+LLM_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "").strip().lower()
+
+
+def llm_params(max_tokens: int, model: str | None = None) -> dict:
+    """
+    chat.completions 옵션을 모델에 맞춰 만든다.
+    GPT-5·6 계열(o 시리즈 포함)은 temperature=0 과 max_tokens 를 받지 않고,
+    출력 한도에 추론 토큰까지 포함되므로 한도를 넉넉히 준다.
+    """
+    name = (model or LLM_MODEL).lower().split("/")[-1]
+    if name.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4")):
+        params = {"max_completion_tokens": max(max_tokens * 20, 2000)}
+        if LLM_REASONING_EFFORT:
+            params["reasoning_effort"] = LLM_REASONING_EFFORT
+        return params
+    return {"temperature": 0, "max_tokens": max_tokens}
 
 # ── 버퍼 / 추천 ──────────────────────────────────────────────────────
 BUFFER_WINDOW_SEC = _int("BUFFER_WINDOW_SEC", 10)
