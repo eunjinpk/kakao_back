@@ -94,8 +94,7 @@ class OpenAIClassifier:
         try:
             resp = await self.client.chat.completions.create(
                 model=self.model,
-                temperature=0,
-                max_tokens=20,
+                **config.llm_params(20, self.model),
                 response_format={"type": "json_object"},
                 messages=[
                     {"role": "system", "content": self.system_prompt},
