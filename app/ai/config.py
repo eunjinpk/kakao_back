@@ -81,7 +81,9 @@ SUGGEST_COOLDOWN_SEC = _int("SUGGEST_COOLDOWN_SEC", 30)
 
 # ── 11/25 확정본 (v1.0) ──────────────────────────────────────────────
 # 추천 카드가 화면에 남아 있는 시간(초). 지나면 프론트가 카드를 지운다 (OP-02 "N분 후 사라짐")
-SUGGESTION_TTL_SEC = _int("SUGGESTION_TTL_SEC", 300)
+SUGGESTION_TTL_SEC = _int("SUGGESTION_TTL_SEC", 600)   # 12/6 QA: 10분
+# 추천 뒤 이 시간(초) 안에 같은 상황의 시간 멘트가 나오면 같은 suggestion_id 로 시간만 갱신한다
+SUGGESTION_UPDATE_WINDOW_SEC = _int("SUGGESTION_UPDATE_WINDOW_SEC", 90)
 # AI_FAILED 를 이 시간(초) 안에 다시 보내지 않는다 (네트워크 장애 때 에러 도배 방지)
 AI_FAILED_COOLDOWN_SEC = _int("AI_FAILED_COOLDOWN_SEC", 30)
 # 수신 기기 수(audience_count)를 확인하는 주기(초). 바뀌었을 때만 보낸다

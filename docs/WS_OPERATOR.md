@@ -62,7 +62,7 @@ src.connect(node);
 
 ### `transcript` — 실시간 자막 (OP-07)
 ```json
-{"type": "transcript", "id": 42, "text": "다음 장면 [음성 불분명]", "unclear": true, "is_final": true, "ts": "2026-11-28T10:47:52+00:00"}
+{"type": "transcript", "id": 42, "text": "다음 장면 [음성 불분명]", "unclear": true, "is_final": true, "ts": "2026-11-28T10:47:52.103512Z"}
 ```
 | 필드 | 설명 |
 |---|---|
@@ -81,16 +81,45 @@ src.connect(node);
   "stt_text": "불이 났습니다 관객 여러분 비상구로 이동해 주세요",
   "source_transcript_id": 45,
   "template": {"code": "FIRE_EVACUATE", "text_ko": "화재가 발생했습니다. …", "text_easy": "불이 났어요. 가까운 비상구로 대피하세요.", "...": "(GET /api/templates 의 템플릿 객체)"},
-  "ts": "2026-11-28T10:48:05+00:00",
-  "expires_at": "2026-11-28T10:53:05+00:00"
+  "ts": "2026-11-28T10:48:05.949497Z",
+  "expires_at": "2026-11-28T10:58:05.949497Z",
+  "minutes": null,
+  "target_time": null,
+  "time_source": "default",
+  "time_text": null,
+  "revision": 0
 }
 ```
 - **추천 1건 = 카드 1장.** `template` 은 그 상황의 첫 템플릿(`sort_order` 순). 다른 템플릿은 수동 목록이나 정정에서 바꾼다.
 - 카드 표시: 유형(`intent_type`), 감지 시각(`ts`), 안내 원문(`template.text_ko`), 인식 근거(`stt_text`), 남은 시간(`expires_at`).
-- 화면에는 최근 3장, 새 카드는 맨 앞, `expires_at`(5분, `SUGGESTION_TTL_SEC`)이 지나면 프론트가 지운다.
+- 화면에는 최근 3장, 새 카드는 맨 앞, `expires_at`(10분, `SUGGESTION_TTL_SEC`)이 지나면 프론트가 지운다.
+- 모든 시각(`ts`, `expires_at`)은 UTC 이고 끝에 `Z` 가 붙는다 (공지 API 의 `created_at` 과 같은 모양).
 - 카드를 고르면 송출 미리보기에 `template` 을 채우고, 송출은 `POST /api/notices` (`template_code` = `template.code`).
 - 화재 추천이면 "비상 상황 감지" 표시.
 - 같은 상황은 **30초 안에 다시 추천하지 않는다** (`SUGGEST_COOLDOWN_SEC`). AI 가 확실하지 않으면(`NONE`) 아무것도 보내지 않는다. 일반 안내(`INFO`)는 AI 가 분류하지 않는다.
+
+#### 멘트 속 시간 (12/6 추가 · 공연 지연 `DELAY` · 인터미션 `INTERMISSION` · 일시 중단 `PAUSE`)
+
+예: "공연이 지연되었습니다. 지연 시간은 5분, 3시 46분부터 진행하겠습니다"
+```json
+{"type": "suggestion", "suggestion_id": "s-3", "...": "기존 필드",
+ "minutes": 5, "target_time": "15:46", "time_source": "speech",
+ "time_text": "공연이 지연되었습니다 … 지연 시간은 5분 … 3시 46분부터 진행하겠습니다", "revision": 2}
+```
+| 필드 | 설명 |
+|---|---|
+| `minutes` | 멘트 속 지연·휴식·중단 시간(분). "한 시간 반" → 90. 없으면 `null` |
+| `target_time` | 멘트 속 시작·재개 시각. 한국 시간 `HH:MM` 24시간제. "3시 46분"처럼 오전/오후가 없으면 감지 시각 이후 가장 가까운 시각(새벽 0~7시는 "오전/새벽"이라고 말했을 때만). 없으면 `null` |
+| `time_source` | `speech`(멘트에서 읽음) / `default`(못 읽음 → 템플릿 `default_minutes` 사용) |
+| `time_text` | 근거 문장. 이어지는 멘트는 ` … ` 로 이어 붙인다 |
+| `revision` | 처음 0. 같은 카드의 시간이 갱신될 때마다 +1 |
+
+- 한글 숫자도 읽는다: "십오 분", "세 시 반", "한 시간", "열두 시". 다른 상황(화재·정전·관람 예절)은 항상 `null` / `default`.
+- **이어지는 멘트 반영**: 추천 뒤 **90초 안에**(`SUGGESTION_UPDATE_WINDOW_SEC`) 시간 멘트가 따로 나오면 **같은 `suggestion_id` 로 `suggestion` 을 다시 보낸다.** 시간 필드·`time_text`·`revision` 만 바뀌고 `ts`·`expires_at` 은 처음 값 그대로. 프론트는 같은 id 면 덮어쓴다.
+  - 90초 안에 같은 상황으로 다시 분류돼도 새 카드를 만들지 않고 이 갱신으로 처리한다.
+  - 그 사이에 다른 상황(예: 화재) 추천이 나가면 앞 카드의 갱신은 끝난다.
+- **일시 중단**: 시간을 못 읽으면 `SHOW_PAUSE`("공연 일시 중단 / 재개 시간 미정"), 읽으면 `SHOW_PAUSE_RESUME`("공연 일시 중단 / {end_time} 재개 예정") 템플릿이 카드에 올라간다. 갱신 때 바뀔 수 있다.
+- 송출 때는 프론트가 `minutes`/`target_time` 으로 문구를 채워 `text_*` 로 보내면 그대로 나간다 (POST /notices 는 보낸 `text_*` 가 템플릿보다 우선).
 
 ### `error`
 ```json

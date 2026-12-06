@@ -85,7 +85,7 @@ python -m scripts.eval_intent --provider openai   # GPT-4o-mini
 - **인증 없음**: 11/10 회의에서 로그인 제외.
 - **픽토그램 키**: 디자인팀 확정 전. 확정되면 `data/templates.json` 의 `pictogram` 만 고친다 (코드 변경 없음).
 - **문구 다섯 개**: `text_ko` 안내 원문 · `text_easy` 쉬운 글(관객 화면 큰 글씨) · `text_en/zh/ja` 쉬운 글의 번역.
-- **추천 카드**: 추천 1건 = 카드 1장 = 그 상황의 첫 템플릿. 5분(`SUGGESTION_TTL_SEC`) 뒤 소멸. 형식은 `docs/WS_OPERATOR.md`.
+- **추천 카드**: 추천 1건 = 카드 1장 = 그 상황의 첫 템플릿. 10분(`SUGGESTION_TTL_SEC`) 뒤 소멸. 지연·인터미션·중단은 멘트 속 시간(`minutes`, `target_time`)을 같이 보내고 90초 안의 이어지는 시간 멘트로 갱신(`app/ai/timeparse.py`). 형식은 `docs/WS_OPERATOR.md`.
 - **AI_FAILED**: 분류 호출이 실패하면 결과는 `NONE`(추천 없음)이고, 오퍼레이터에게 `AI_FAILED` 를 30초에 한 번 알린다.
 - **쉬운 글·번역**: 입력 칸을 채우는 용도. `{minutes}` · `{end_time}` 이 결과에서 빠지면 실패(503 `ai_unavailable`)로 처리.
   easy-text 는 쉬운 글만 돌려주고, 번역은 프론트가 이어서 `/api/ai/translate` 를 부른다 (OP-11 에서 쉬운 글을 고친 뒤 번역하므로).

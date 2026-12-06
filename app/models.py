@@ -50,21 +50,22 @@ PRIORITY = {
     "ETIQUETTE": 60,
 }
 
-# 진동+점멸이 기본으로 켜지는 상황. 그 외는 오퍼레이터가 직접 고른다 (11/15 회의).
-HAPTIC_INTENTS = ("FIRE",)
+# 진동+점멸이 기본으로 켜지는 비상 공지. 그 외는 오퍼레이터가 직접 고른다.
+# 12/6 QA 2번: 기획상 화재와 정전 모두 비상 공지.
+HAPTIC_INTENTS = ("FIRE", "POWER_OUT")
 
 # 관객 화면에 같이 뜨는 것. timer=카운트다운, map=대피 약도
 WIDGETS = ("none", "timer", "map")
 
-# 유형을 고르면 자동으로 지정되는 픽토그램 (OP-09).
-# 디자인팀 SVG 파일명이 확정되면 여기와 pictograms 시드를 같이 고친다.
+# 유형을 고르면 자동으로 지정되는 픽토그램 (OP-09). 디자인 아이콘 이름 (12/6 QA 9번).
+# INFO(일반 안내)는 디자인 아이콘이 없어 예비 이름 info 를 쓴다.
 DEFAULT_PICTOGRAMS = {
-    "FIRE": "fire_exit",
-    "POWER_OUT": "wait",
+    "FIRE": "fire",
+    "POWER_OUT": "powerout",
     "PAUSE": "pause",
-    "DELAY": "clock",
-    "INTERMISSION": "clock",
-    "ETIQUETTE": "info",
+    "DELAY": "delay",
+    "INTERMISSION": "timer",
+    "ETIQUETTE": "etiquette",
     "INFO": "info",
 }
 
@@ -73,13 +74,21 @@ EVENT_KINDS = ("CREATED", "UPDATED", "ENDED")
 
 
 # ── 테이블 ──────────────────────────────────────────────────────────────
+class AppMeta(Base):
+    """작은 설정값 저장. 지금은 data_version (이미 만들어진 DB 의 템플릿을 한 번만 고칠 때)."""
+    __tablename__ = "app_meta"
+
+    key = Column(String(50), primary_key=True)
+    value = Column(String(200), nullable=False)
+
+
 class Pictogram(Base):
     __tablename__ = "pictograms"
 
     id = Column(Integer, primary_key=True)
-    name = Column(String(50), unique=True, nullable=False)   # fire_exit
-    label_ko = Column(String(50), nullable=False)            # 비상구
-    file_name = Column(String(100))                          # fire_exit.svg
+    name = Column(String(50), unique=True, nullable=False)   # fire
+    label_ko = Column(String(50), nullable=False)            # 화재
+    file_name = Column(String(100))                          # fire.svg
     sort_order = Column(Integer, nullable=False, default=100)
 
 
