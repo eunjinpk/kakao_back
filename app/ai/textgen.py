@@ -29,6 +29,7 @@ EASY_PROMPT = """너는 공연장 안내 문구를 '쉬운 한국어'로 바꾸�
 - 존댓말 해요체. 어려운 한자어·수식어·인사말은 뺀다.
 - 원문에 없는 사실(시간, 장소, 이유 등)을 만들지 않는다.
 - {minutes}, {end_time} 같은 자리표시자는 글자 그대로 남긴다.
+- 입력에 줄바꿈이 있으면 같은 줄 구성을 유지한다 (줄마다 바꾸고, 빈 줄로 나뉜 화면 수도 그대로).
 - JSON 으로만 답한다: {"text_easy": "..."}"""
 
 TRANSLATE_PROMPT = """너는 공연장 안내 문구 번역가다. 입력은 관객 화면에 띄울 짧은 한국어 문구다.
@@ -37,6 +38,8 @@ TRANSLATE_PROMPT = """너는 공연장 안내 문구 번역가다. 입력은 관
 - 요청한 언어로만 번역한다. en=영어, zh=중국어 간체, ja=일본어.
 - 뜻을 바꾸거나 내용을 더하지 않는다. 짧고 쉬운 표현으로.
 - {minutes}, {end_time} 같은 자리표시자는 글자 그대로 남긴다.
+- 줄바꿈(\\n)과 빈 줄(\\n\\n)은 입력과 같은 위치에 그대로 둔다. 줄 수를 늘리거나 합치지 않는다.
+  (빈 줄로 나뉜 덩어리는 관객 화면에서 5초마다 넘어가는 서로 다른 화면이다)
 - JSON 으로만 답한다. 키는 요청한 언어 코드: 예) {"en": "...", "zh": "...", "ja": "..."}"""
 
 
@@ -46,6 +49,24 @@ class TextGenError(Exception):
 
 def placeholders(text: str) -> set[str]:
     return set(PLACEHOLDER_RE.findall(text or ""))
+
+
+def _line_shape(text: str) -> list[int]:
+    """빈 줄로 나뉜 화면마다 줄 수. '가↵나↵↵다' → [2, 1]"""
+    return [len(block.split("\n")) for block in (text or "").strip().split("\n\n")]
+
+
+def _keep_lines(src: str, out: str) -> str:
+    """
+    번역 결과의 줄 구성을 입력에 맞춘다.
+    화면 수(빈 줄로 나뉜 덩어리)가 다르면 실패로 본다 — 관람 예절 순환 화면이 깨지기 때문.
+    줄 끝 공백, Windows 줄바꿈(\r\n) 정도는 정리한다.
+    """
+    out = out.replace("\r\n", "\n").replace("\\n", "\n")
+    out = "\n".join(line.rstrip() for line in out.split("\n")).strip()
+    if "\n" in src and len(_line_shape(src)) != len(_line_shape(out)):
+        raise TextGenError("줄 구성이 입력과 다릅니다 (빈 줄로 나뉜 화면 수 불일치)")
+    return out
 
 
 def _check_placeholders(src: str, out: str) -> None:
@@ -104,6 +125,7 @@ class OpenAITextGen:
         out = str(data.get("text_easy") or "").strip()
         if not out:
             raise TextGenError("text_easy 가 비어 있습니다")
+        out = _keep_lines(text, out)
         _check_placeholders(text, out)
         return out
 
@@ -114,6 +136,7 @@ class OpenAITextGen:
             out = str(data.get(lang) or "").strip()
             if not out:
                 raise TextGenError(f"{lang} 번역이 비어 있습니다")
+            out = _keep_lines(text, out)
             _check_placeholders(text, out)
             result[lang] = out
         return result

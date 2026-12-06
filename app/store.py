@@ -27,7 +27,7 @@ from app.db import SessionLocal
 from app.models import (
     DEFAULT_PICTOGRAMS, EVENT_KINDS, HAPTIC_INTENTS, LLM_INTENTS,
     NOTICE_STATUS, PRIORITY, TEMPLATE_INTENTS, WIDGETS,
-    Notice, NoticeEvent, NoticeTemplate, Pictogram, now, to_kst_hhmm,
+    AppMeta, Notice, NoticeEvent, NoticeTemplate, Pictogram, now, to_kst_hhmm,
 )
 
 __all__ = [
@@ -44,18 +44,35 @@ TEXT_FIELDS = ("text_ko", "text_easy", "text_en", "text_zh", "text_ja")
 
 SEED_FILE = Path(__file__).resolve().parents[1] / "data" / "templates.json"
 
-# 기본 픽토그램. 디자인팀 SVG 파일명이 확정되면 name 을 맞춘다.
+# 기본 픽토그램 = 디자인 아이콘 이름 (12/6 QA 9번). info 는 일반 안내용 예비 이름.
 SEED_PICTOGRAMS = [
-    ("fire_exit", "비상구", 10),
-    ("evacuate", "대피", 20),
-    ("wait", "대기", 30),
-    ("pause", "일시정지", 40),
-    ("clock", "시계", 50),
-    ("no_photo", "촬영 금지", 60),
-    ("no_phone", "휴대폰 금지", 70),
-    ("no_food", "취식 금지", 80),
-    ("info", "일반 안내", 90),
+    ("fire", "화재", 10),
+    ("powerout", "정전", 20),
+    ("pause", "일시 중단", 30),
+    ("delay", "지연", 40),
+    ("timer", "타이머", 50),
+    ("etiquette", "관람 예절", 60),
+    ("no_reentry", "재입장 불가", 70),
+    ("no_phone", "휴대폰 금지", 80),
+    ("no_food", "취식 금지", 90),
+    ("no_talk", "대화 금지", 100),
+    ("camera", "촬영", 110),
+    ("no_camera", "촬영 금지", 120),
+    ("record", "녹음", 130),
+    ("no_record", "녹음 금지", 140),
+    ("phone", "휴대폰", 150),
+    ("food", "음식", 160),
+    ("info", "일반 안내", 170),
 ]
+
+# 예전 픽토그램 이름 → 디자인 아이콘 이름 (이미 만들어진 DB 를 고칠 때)
+OLD_PICTOGRAM_NAMES = {
+    "fire_exit": "fire", "evacuate": "fire", "wait": "powerout",
+    "clock": "delay", "no_photo": "no_camera",
+}
+
+# 데이터 버전. 템플릿 기본 문구를 바꾸면 올리고 _migrate_data 에 단계를 추가한다.
+DATA_VERSION = 1
 
 
 class StoreError(Exception):
@@ -139,43 +156,110 @@ def _fill(text: str, minutes, end_time: str) -> str:
 
 
 # ── 시딩 ────────────────────────────────────────────────────────────────
+def _seed_pictograms(db: Session) -> None:
+    for name, label, order in SEED_PICTOGRAMS:
+        db.add(Pictogram(name=name, label_ko=label,
+                         file_name=f"{name}.svg", sort_order=order))
+    db.commit()
+
+
+def _seed_items() -> list[dict]:
+    if not SEED_FILE.is_file():
+        print(f"  [경고] {SEED_FILE} 가 없어 템플릿을 넣지 못했습니다")
+        return []
+    return json.loads(SEED_FILE.read_text(encoding="utf-8")).get("templates", [])
+
+
+def _template_from_seed(item: dict) -> NoticeTemplate:
+    intent = item["intent_type"]
+    text_ko = item.get("text_ko", "")
+    return NoticeTemplate(
+        code=item["code"],
+        intent_type=intent,
+        title=item.get("title"),
+        text_ko=text_ko,
+        # 쉬운 글이 아직 없으면 원문으로 채운다. 비워 두면 관객 화면의 큰 글씨가 빈칸이 된다.
+        text_easy=item.get("text_easy") or text_ko,
+        text_en=item.get("text_en", ""),
+        text_zh=item.get("text_zh", ""),
+        text_ja=item.get("text_ja", ""),
+        pictogram=item.get("pictogram") or DEFAULT_PICTOGRAMS.get(intent),
+        widget=item.get("widget", "none"),
+        default_minutes=item.get("default_minutes"),
+        trigger_haptic=bool(item.get("trigger_haptic", False)),
+        is_default=bool(item.get("is_default", False)),
+        sort_order=int(item.get("sort_order", 100)),
+    )
+
+
+def _get_meta(db: Session, key: str, default: str = "0") -> str:
+    row = db.get(AppMeta, key)
+    return row.value if row else default
+
+
+def _set_meta(db: Session, key: str, value: str) -> None:
+    row = db.get(AppMeta, key)
+    if row:
+        row.value = value
+    else:
+        db.add(AppMeta(key=key, value=value))
+    db.commit()
+
+
 def _seed(db: Session) -> None:
     """비어 있을 때만 넣는다. 화면에서 고친 내용을 덮어쓰지 않기 위해서다."""
     if db.query(Pictogram).count() == 0:
-        for name, label, order in SEED_PICTOGRAMS:
-            db.add(Pictogram(name=name, label_ko=label,
-                             file_name=f"{name}.svg", sort_order=order))
-        db.commit()
+        _seed_pictograms(db)
 
     if db.query(NoticeTemplate).count() > 0:
+        _migrate_data(db)   # 이미 쓰던 DB → 바뀐 기본 문구만 한 번 반영
         return
-    if not SEED_FILE.is_file():
-        print(f"  [경고] {SEED_FILE} 가 없어 템플릿을 넣지 못했습니다")
-        return
-
-    raw = json.loads(SEED_FILE.read_text(encoding="utf-8"))
-    for item in raw.get("templates", []):
-        intent = item["intent_type"]
-        text_ko = item.get("text_ko", "")
-        db.add(NoticeTemplate(
-            code=item["code"],
-            intent_type=intent,
-            title=item.get("title"),
-            text_ko=text_ko,
-            # 쉬운 글이 아직 없으면 원문으로 채운다 (개발자 B 가 문구를 넣기 전까지).
-            # 비워 두면 관객 화면의 큰 글씨가 빈칸이 된다.
-            text_easy=item.get("text_easy") or text_ko,
-            text_en=item.get("text_en", ""),
-            text_zh=item.get("text_zh", ""),
-            text_ja=item.get("text_ja", ""),
-            pictogram=item.get("pictogram") or DEFAULT_PICTOGRAMS.get(intent),
-            widget=item.get("widget", "none"),
-            default_minutes=item.get("default_minutes"),
-            trigger_haptic=bool(item.get("trigger_haptic", False)),
-            is_default=bool(item.get("is_default", False)),
-            sort_order=int(item.get("sort_order", 100)),
-        ))
+    for item in _seed_items():
+        db.add(_template_from_seed(item))
     db.commit()
+    _set_meta(db, "data_version", str(DATA_VERSION))
+
+
+# 12/6 QA 로 바뀐 칸. 이 칸만 templates.json 값으로 덮어쓴다.
+_V1_FIELDS = {
+    "FIRE_EVACUATE": ("text_easy", "text_en", "text_zh", "text_ja", "pictogram"),
+    "POWER_OUT_WAIT": ("text_easy", "text_en", "text_zh", "text_ja", "pictogram", "trigger_haptic"),
+    "SHOW_PAUSE": ("text_ko", "text_easy", "text_en", "text_zh", "text_ja", "pictogram", "default_minutes"),
+    "SHOW_DELAY": ("text_easy", "text_en", "text_zh", "text_ja", "pictogram"),
+    "INTERMISSION": ("text_easy", "text_en", "text_zh", "text_ja", "pictogram"),
+    "ETIQUETTE_PHOTO": ("pictogram",),
+}
+
+
+def _migrate_data(db: Session) -> None:
+    """
+    이미 만들어진 DB(배포 서버 등)의 기본 템플릿을 한 번만 고친다.
+    data_version 으로 기록해서 서버를 다시 켜도 또 덮어쓰지 않는다
+    (그 뒤에 화면에서 고친 문구는 그대로 남는다).
+    """
+    version = int(_get_meta(db, "data_version", "0"))
+    if version >= DATA_VERSION:
+        return
+    seed = {item["code"]: item for item in _seed_items()}
+
+    if version < 1:
+        # 1) 12/6 QA 1·2·9번: 프로토타입 문구, 정전 진동, 디자인 아이콘 이름
+        for code, fields in _V1_FIELDS.items():
+            t = get_template(db, code)
+            if t and code in seed:
+                for f in fields:
+                    setattr(t, f, seed[code].get(f))
+        for t in db.query(NoticeTemplate).all():
+            if t.pictogram in OLD_PICTOGRAM_NAMES:
+                t.pictogram = OLD_PICTOGRAM_NAMES[t.pictogram]
+        if not get_template(db, "SHOW_PAUSE_RESUME") and "SHOW_PAUSE_RESUME" in seed:
+            db.add(_template_from_seed(seed["SHOW_PAUSE_RESUME"]))
+        db.query(Pictogram).delete()
+        db.commit()
+        _seed_pictograms(db)
+        print("  [DB] 템플릿 데이터 v1 반영 (12/6 QA)")
+
+    _set_meta(db, "data_version", str(DATA_VERSION))
 
 
 def _migrate(engine) -> None:

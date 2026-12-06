@@ -14,7 +14,9 @@
   - {"type": "connected", "session_id", "stt_provider", "llm_provider", "audio": {...}}
   - {"type": "transcript", "id", "text", "unclear", "is_final", "ts"}
   - {"type": "suggestion", "suggestion_id", "intent_type", "stt_text",
-     "source_transcript_id", "template": {...}, "ts", "expires_at"}
+     "source_transcript_id", "template": {...}, "ts", "expires_at",
+     "minutes", "target_time", "time_source", "time_text", "revision"}
+     (같은 suggestion_id 로 다시 오면 시간 갱신 → 덮어쓰기)
   - {"type": "audience_count", "count"}   연결 직후 1번 + 바뀔 때마다
   - {"type": "error", "code", "message"}
   - {"type": "pong"}

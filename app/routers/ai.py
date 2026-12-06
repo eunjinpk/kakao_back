@@ -30,7 +30,8 @@ def _fail(status: int, code: str, message: str):
 
 
 def _check_text(text: str) -> str:
-    text = (text or "").strip()
+    # 앞뒤 공백만 정리한다. 안쪽 줄바꿈·빈 줄은 그대로 (관람 예절 순환 화면 구분)
+    text = (text or "").replace("\r\n", "\n").strip()
     if not text:
         _fail(400, "text_required", "문장을 입력해 주세요")
     if len(text) > config.AI_TEXT_MAX_CHARS:
