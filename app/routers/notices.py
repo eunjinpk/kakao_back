@@ -12,6 +12,8 @@
 라우터가 전부 async def 인 이유: 공지를 바꾸면 관객 SSE 큐에 밀어넣는데,
 그 큐는 이벤트 루프 안에서 건드려야 안전하다.
 """
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -35,7 +37,11 @@ class NoticeIn(BaseModel):
     text_ja: str | None = None
 
     minutes: int | None = Field(None, examples=[10],
-                                description="본문에 {minutes}/{end_time} 이 있으면 필수")
+                                description="본문에 {minutes}/{end_time} 이 있으면 필수 (end_time·expires_at 을 보내면 생략 가능)")
+    end_time: str | None = Field(None, examples=["21:55"], pattern=r"^\d{1,2}:\d{2}$",
+                                 description="끝나는 시각 (한국 시간 HH:MM). 보내면 이 시각이 기준")
+    expires_at: datetime | None = Field(None, examples=["2026-12-07T12:55:00Z"],
+                                        description="끝나는 시각 (ISO, 초 단위). end_time 보다 우선")
     pictogram: str | None = None
     widget: str | None = Field(None, description="none | timer | map")
     direction: str | None = Field(None, description="LEFT | RIGHT | FRONT | REAR (선택)")
@@ -56,7 +62,10 @@ class NoticePatch(BaseModel):
     text_en: str | None = None
     text_zh: str | None = None
     text_ja: str | None = None
-    minutes: int | None = None
+    # 셋 다 안 보내면 끝나는 시각(expires_at)을 그대로 둔다 — 문구만 고친 정정
+    minutes: int | None = Field(None, description="보내면 지금부터 다시 센다")
+    end_time: str | None = Field(None, pattern=r"^\d{1,2}:\d{2}$", description="한국 시간 HH:MM")
+    expires_at: datetime | None = Field(None, description="ISO 시각. end_time 보다 우선")
     pictogram: str | None = None
     widget: str | None = None
     direction: str | None = None

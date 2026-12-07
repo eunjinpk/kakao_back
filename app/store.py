@@ -17,7 +17,8 @@ asyncio 큐에 넣기 때문에 이벤트 루프 안에서 불려야 한다.
 → 공지를 다루는 라우터는 반드시 async def 로 만든다.
 """
 import json
-from datetime import timedelta
+import math
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -482,6 +483,50 @@ def _end(db: Session, notice: Notice) -> NoticeEvent:
     return _append_event(db, notice, "ENDED")
 
 
+_KST = timezone(timedelta(hours=9))
+
+
+def _explicit_end(data: dict):
+    """
+    프론트가 끝나는 시각을 직접 보냈으면 그 시각 (UTC, tz 없음). 없으면 None.
+      expires_at : ISO 시각 ('2026-12-07T12:55:00Z'). 초 단위까지 정확하다.
+      end_time   : 한국 시간 'HH:MM'. 지금 이후 가장 가까운 그 시각 (지났으면 다음 날).
+    분 단위로만 받으면 최대 30초 정도 어긋나서 추가했다 (12/7 QA).
+    """
+    v = data.get("expires_at")
+    if v:
+        if isinstance(v, str):
+            try:
+                v = datetime.fromisoformat(v.replace("Z", "+00:00"))
+            except ValueError:
+                raise StoreError("bad_end_time", "expires_at 형식이 올바르지 않습니다 (ISO 시각)")
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        end = v.astimezone(timezone.utc).replace(tzinfo=None)
+    elif data.get("end_time"):
+        try:
+            hh, mm = (int(x) for x in str(data["end_time"]).split(":"))
+            if not (0 <= hh <= 23 and 0 <= mm <= 59):
+                raise ValueError
+        except ValueError:
+            raise StoreError("bad_end_time", "end_time 은 한국 시간 'HH:MM' 이어야 합니다")
+        now_kst = datetime.now(_KST)
+        t = now_kst.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if t < now_kst - timedelta(minutes=1):
+            t += timedelta(days=1)
+        end = t.astimezone(timezone.utc).replace(tzinfo=None)
+    else:
+        return None
+    if end <= now():
+        raise StoreError("bad_end_time", "끝나는 시각이 이미 지났습니다")
+    return end
+
+
+def _minutes_until(end) -> int:
+    """지금부터 end 까지 남은 분 (올림, 최소 1). {minutes} 문구용."""
+    return max(1, math.ceil((end - now()).total_seconds() / 60))
+
+
 def create_notice(db: Session, data: dict) -> dict:
     """
     공지를 만들어 송출한다. 송출 중인 공지가 있으면 먼저 종료한다.
@@ -512,7 +557,10 @@ def create_notice(db: Session, data: dict) -> dict:
         # 직접 작성한 공지는 오퍼레이터가 일반/비상을 고른다 (11/15 회의).
         haptic = bool(data.get("trigger_haptic", False))
 
+    explicit_end = _explicit_end(data)
     minutes = data.get("minutes")
+    if minutes is None and explicit_end:
+        minutes = _minutes_until(explicit_end)
     if minutes is None and tpl:
         minutes = tpl.default_minutes
     if minutes is not None:
@@ -525,7 +573,11 @@ def create_notice(db: Session, data: dict) -> dict:
 
     # {end_time} 은 카운트다운이 없는 공지(지연·중단)에서도 쓴다.
     # 그래서 widget 과 상관없이 계산하고, expires_at 만 timer 일 때 저장한다.
-    end_at = now() + timedelta(minutes=minutes) if minutes else None
+    # 끝나는 시각을 직접 받았으면 그 시각이 우선 (문구의 '2부 21:55 시작' 과 카운트다운을 맞춘다).
+    if explicit_end:
+        end_at = explicit_end
+    else:
+        end_at = now() + timedelta(minutes=minutes) if minutes else None
     texts = {f: _fill(raw[f], minutes, to_kst_hhmm(end_at) if end_at else "")
              for f in TEXT_FIELDS}
 
@@ -619,7 +671,11 @@ def correct_notice(db: Session, notice_id: int, data: dict) -> dict:
         else:
             n.template_id = n.template_code = None
 
-    minutes = data["minutes"] if "minutes" in data else n.minutes
+    explicit_end = _explicit_end(data)
+    if explicit_end and data.get("minutes") is None:
+        minutes = _minutes_until(explicit_end)
+    else:
+        minutes = data["minutes"] if "minutes" in data else n.minutes
     if minutes is None and tpl:
         minutes = tpl.default_minutes
     if minutes is not None:
@@ -640,8 +696,18 @@ def correct_notice(db: Session, notice_id: int, data: dict) -> dict:
     if "trigger_haptic" in data:
         n.trigger_haptic = bool(data["trigger_haptic"])
 
-    # 정정하면 끝나는 시각도 지금부터 다시 센다 ("10분으로 정정되었습니다")
-    end_at = now() + timedelta(minutes=minutes) if minutes else None
+    # 끝나는 시각:
+    #   expires_at / end_time 을 보냈으면  → 그 시각
+    #   minutes 를 보냈으면                → 지금부터 다시 센다 ("10분으로 정정되었습니다")
+    #   둘 다 없으면 (문구만 고친 정정)    → 원래 끝나는 시각 그대로 (12/7 QA: 남은 시간이 리셋되면 안 됨)
+    if explicit_end:
+        end_at = explicit_end
+    elif "minutes" in data and data["minutes"] is not None:
+        end_at = now() + timedelta(minutes=minutes)
+    elif n.expires_at:
+        end_at = n.expires_at
+    else:
+        end_at = now() + timedelta(minutes=minutes) if minutes else None
     end_time = to_kst_hhmm(end_at) if end_at else ""
     for f in TEXT_FIELDS:
         setattr(n, f, _fill(raw[f], minutes, end_time))
